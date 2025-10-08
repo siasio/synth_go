@@ -7,7 +7,17 @@ import uuid
 from pathlib import Path
 from typing import List, Any, Union
 
+# Ensure we can import from the same directory as this script
+script_dir = Path(__file__).parent
+if str(script_dir) not in sys.path:
+    sys.path.insert(0, str(script_dir))
+
 from abstract_pipeline_module import AbstractPipelineModule
+
+try:
+    from pipeline_modules import PIPELINE_MODULES
+except ImportError:
+    raise ImportError("pipeline_modules.py not found or invalid")
 
 
 def load_module_class(alias: str) -> type:
@@ -23,14 +33,10 @@ def load_module_class(alias: str) -> type:
         ValueError: If alias is not registered
         ImportError: If pipeline_modules.py cannot be imported
     """
-    try:
-        from pipeline_modules import PIPELINE_MODULES
-        if alias not in PIPELINE_MODULES:
-            available = ", ".join(PIPELINE_MODULES.keys())
-            raise ValueError(f"Unknown pipeline module alias: '{alias}'. Available: {available}")
-        return PIPELINE_MODULES[alias]
-    except ImportError:
-        raise ImportError("pipeline_modules.py not found or invalid")
+    if alias not in PIPELINE_MODULES:
+        available = ", ".join(PIPELINE_MODULES.keys())
+        raise ValueError(f"Unknown pipeline module alias: '{alias}'. Available: {available}")
+    return PIPELINE_MODULES[alias]
 
 
 def validate_pipeline_types(module_classes: List[type]) -> None:
@@ -104,10 +110,21 @@ def run_pipeline(module_aliases: List[str], input_source: Union[str, Path], heig
     input_files = []
 
     if input_path.is_dir():
-        # Get all text files from the directory
-        input_files = list(input_path.glob("*.txt"))
-        if not input_files:
-            raise ValueError(f"No .txt files found in directory: {input_path}")
+        # For Go pipeline, look for SGF files; for sandbox, look for txt files
+        if any(alias in ['position_fetcher', 'position_preprocessor', 'position_processor', 'image_renderer']
+               for alias in module_aliases):
+            # Go pipeline - look for SGF files or directories containing them
+            sgf_files = list(input_path.glob("**/*.sgf"))
+            if sgf_files:
+                input_files = sgf_files[:5]  # [input_path]  # Pass directory as single input for PositionFetcher
+            else:
+                # No SGF files found, pass the directory anyway - PositionFetcher will handle the error
+                input_files = [input_path]
+        else:
+            # Sandbox pipeline - look for txt files
+            input_files = list(input_path.glob("*.txt"))
+            if not input_files:
+                raise ValueError(f"No .txt files found in directory: {input_path}")
     elif input_path.is_file():
         input_files = [input_path]
     else:

@@ -1,0 +1,80 @@
+position_fetcher:
+  sgf_directory: '../go_datasets'
+  positions_per_game: 3
+  min_move_number: 100
+  max_move_number: 150
+  exclude_endgame_moves: 20
+  random_seed: 42
+
+position_preprocessor:
+  grid_size: 190
+  intersection_spacing: 10
+  intersection_offset: 5
+  stone_position_noise_std: 0.5
+  ground_truth_format: 'dense'
+
+position_processor:
+  board:
+    thickness_range: [0.5, 1.5]
+    color_range:
+      r: [0.6, 0.9]
+      g: [0.4, 0.7]
+      b: [0.2, 0.5]
+    texture_variation: true
+
+  lines:
+    thickness_range: [0.1, 0.3]
+    color: [0.1, 0.1, 0.1]
+
+  stones:
+    black_color_range:
+      r: [0.05, 0.2]
+      g: [0.05, 0.2]
+      b: [0.05, 0.2]
+    white_color_range:
+      r: [0.8, 1.0]
+      g: [0.8, 1.0]
+      b: [0.8, 1.0]
+    shape_types: ['convex', 'semi_convex']
+    radius_range: [0.4, 0.9]
+    thickness_range: [0.2, 0.6]
+    radius_noise_std: 0.05
+    thickness_noise_std: 0.03
+    position_noise_std: 0.3
+
+  lighting:
+    num_lights_range: [1, 3]
+    light_power_range: [500, 2000]
+    light_position_range:
+      x: [-5, 5]
+      y: [-5, 5]
+      z: [2, 8]
+
+  camera:
+    height_range: [3, 10]
+    angle_range: [0, 45]
+    rotation_range: [0, 360]
+    focal_length_range: [35, 85]
+
+  occlusion:
+    enable: true
+    probability: 0.3
+    max_occluded_fraction: 0.2
+
+image_renderer:
+  blender:
+    use_gpu: true
+    samples: 128
+    resolution: [512, 512]
+    file_format: 'PNG'
+
+  output:
+    save_blend_files: false
+    save_ground_truth: true
+    compression: true
+
+general:
+  random_seed: 42
+  parallel_processing: true
+  max_workers: 4
+  log_level: 'INFO'

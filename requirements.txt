@@ -1,2 +1,5 @@
 Pillow>=11.0.0
 streamlit>=1.28.0
+numpy>=1.24.0
+PyYAML>=6.0
+bpy>=3.6.0

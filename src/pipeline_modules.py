@@ -9,10 +9,23 @@ from abstract_pipeline_module import AbstractPipelineModule
 from sandbox_pipeline_modules.initial_sandbox_module import InitialSandboxModule
 from sandbox_pipeline_modules.final_sandbox_module import FinalSandboxModule
 
+# Go pipeline modules
+from go_pipeline_modules.position_fetcher import PositionFetcher
+from go_pipeline_modules.position_preprocessor import PositionPreprocessor
+from go_pipeline_modules.position_processor import PositionProcessor
+from go_pipeline_modules.image_renderer import ImageRenderer
+
 # Registry mapping aliases to pipeline module classes
 PIPELINE_MODULES: Dict[str, Type[AbstractPipelineModule]] = {
+    # Sandbox modules (examples)
     "initial": InitialSandboxModule,  # Path -> str: Extract and duplicate first character
     "final": FinalSandboxModule,      # str -> int: Convert to ASCII code
+
+    # Go board synthesis pipeline modules
+    "position_fetcher": PositionFetcher,        # Path -> GoPosition: Extract positions from SGF files
+    "position_preprocessor": PositionPreprocessor,  # GoPosition -> ProcessedPosition: Fine-grained grid
+    "position_processor": PositionProcessor,     # ProcessedPosition -> RenderingInput: 3D parameters
+    "image_renderer": ImageRenderer,             # RenderingInput -> RenderedImage: Blender rendering
 }
 
 
