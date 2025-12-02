@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw
 from abstract_pipeline_module import AbstractPipelineModule
 from go_pipeline_data import GoPosition, ProcessedPosition
 from config import load_config
+from board_geometry import create_board_geometry_from_config
 
 
 class PositionPreprocessor(AbstractPipelineModule[GoPosition, ProcessedPosition]):
@@ -36,6 +37,13 @@ class PositionPreprocessor(AbstractPipelineModule[GoPosition, ProcessedPosition]
         self.intersection_spacing = self.config.get('intersection_spacing', 10)
         self.intersection_offset = self.config.get('intersection_offset', 5)
         self.stone_noise_std = self.config.get('stone_position_noise_std', 0.5)
+        
+        # Initialize board geometry for spatial calculations
+        # Note: preprocessor uses a fine-grained grid (190x190) not the blender geometry
+        # but we keep board_geometry for consistency with other modules
+        self.board_geometry = create_board_geometry_from_config(
+            self.config.get('board_geometry', {})
+        )
 
     def parse_input_data(self, input_data: GoPosition) -> GoPosition:
         """Parse and validate input Go position.
@@ -113,7 +121,11 @@ class PositionPreprocessor(AbstractPipelineModule[GoPosition, ProcessedPosition]
     def _extract_stone_coordinates(
         self, position: GoPosition, intersection_coords: List[Tuple[float, float]]
     ) -> Tuple[List[Tuple[float, float]], List[str]]:
-        """Extract stone positions with realistic noise.
+        """Extract stone positions with realistic clipped Gaussian noise.
+
+        Stone positions are randomly perturbed from exact intersection centers
+        using clipped Gaussian noise to simulate realistic manual placement.
+        Stones are kept within a reasonable distance from their target intersections.
 
         Args:
             position: GoPosition with board state
@@ -125,6 +137,10 @@ class PositionPreprocessor(AbstractPipelineModule[GoPosition, ProcessedPosition]
         stone_coords = []
         stone_colors = []
         lines = position.board_string.split('\n')
+        
+        # Maximum deviation from intersection center (in grid units)
+        # This prevents stones from overlapping with neighboring intersections
+        max_deviation = self.intersection_spacing * 0.4
 
         for i, line in enumerate(lines):
             for j, char in enumerate(line):
@@ -132,12 +148,17 @@ class PositionPreprocessor(AbstractPipelineModule[GoPosition, ProcessedPosition]
                     # Get base intersection coordinate
                     base_x, base_y = intersection_coords[i * 19 + j]
 
-                    # Add Gaussian noise to simulate realistic placement
-                    noise_x = np.random.normal(0, self.stone_noise_std)
-                    noise_y = np.random.normal(0, self.stone_noise_std)
-
-                    noisy_x = base_x + noise_x
-                    noisy_y = base_y + noise_y
+                    # Add clipped Gaussian noise using board geometry method
+                    noisy_x = self.board_geometry.clip_gaussian_noise(
+                        base_value=base_x,
+                        noise_std=self.stone_noise_std,
+                        max_deviation=max_deviation
+                    )
+                    noisy_y = self.board_geometry.clip_gaussian_noise(
+                        base_value=base_y,
+                        noise_std=self.stone_noise_std,
+                        max_deviation=max_deviation
+                    )
 
                     stone_coords.append((noisy_x, noisy_y))
                     stone_colors.append('B' if char == 'X' else 'W')

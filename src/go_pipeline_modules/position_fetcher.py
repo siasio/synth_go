@@ -195,25 +195,25 @@ class PositionFetcher(AbstractPipelineModule[Path, GoPosition]):
         # Calculate board dimensions
         margin = 30
         board_size = min(self.width - 2 * margin, self.height - 2 * margin)
-        cell_size = board_size // 19
+        cell_size = board_size / 18
         board_start_x = (self.width - board_size) // 2
         board_start_y = (self.height - board_size) // 2
 
         # Draw grid lines
         for i in range(19):
             # Vertical lines
-            x = board_start_x + i * cell_size
+            x = int(round(board_start_x + i * cell_size))
             draw.line([x, board_start_y, x, board_start_y + board_size], fill='black', width=1)
             # Horizontal lines
-            y = board_start_y + i * cell_size
+            y = int(round(board_start_y + i * cell_size))
             draw.line([board_start_x, y, board_start_x + board_size, y], fill='black', width=1)
 
         # Draw star points
         star_points = [(3, 3), (3, 9), (3, 15), (9, 3), (9, 9), (9, 15), (15, 3), (15, 9), (15, 15)]
         for sx, sy in star_points:
-            x = board_start_x + sx * cell_size
-            y = board_start_y + sy * cell_size
-            draw.ellipse([x-3, y-3, x+3, y+3], fill='black')
+            x = int(round(board_start_x + sx * cell_size))
+            y = int(round(board_start_y + sy * cell_size))
+            draw.rectangle([x-1, y-1, x+1, y+1], fill='black')
 
         # Draw stones
         lines = processed_data.board_string.split('\n')

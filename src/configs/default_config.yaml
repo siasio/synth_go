@@ -15,51 +15,120 @@ position_preprocessor:
 
 position_processor:
   board:
-    thickness_range: [0.5, 1.5]
+    # Board dimensions and geometry
+    grid_size: 19  # 19x19 intersections
+    intersection_spacing: 1.0  # Blender units per intersection
+    edge_padding: 0.6  # Padding beyond outermost intersections (> 0.5 for stone placement)
+    board_thickness_range: [4.0, 14.0]
+    
+    # Board appearance - warm wood tones like real Go boards
+    # Real Go boards (kaya wood) have rich, saturated colors - not too bright
     color_range:
-      r: [0.6, 0.9]
-      g: [0.4, 0.7]
-      b: [0.2, 0.5]
+      r: [0.35, 0.55]  # Reduced brightness, more realistic wood tone
+      g: [0.25, 0.42]  # Warm browns/yellows
+      b: [0.08, 0.22]  # Low blue for warm appearance
     texture_variation: true
 
   lines:
-    thickness_range: [0.1, 0.3]
-    color: [0.1, 0.1, 0.1]
+    # Grid lines - should be thin 2D painted lines
+    # Standard: 1mm thick lines, we use ~0.043 as 1mm (based on 23mm spacing = 1.0)
+    thickness_mean: 0.043  # Mean line thickness (~1mm in real life)
+    thickness_std: 0.008   # Standard deviation for variation
+    thickness_range: [0.030, 0.060]  # Clipping range (0.7mm to 1.4mm equivalent)
+    color: [0.08, 0.08, 0.08]  # Slightly darker for better contrast
+    # Start and end points extend to board edges (from board_extent) in code
+
+  star_points:
+    # Star points (hoshi) - 9 markers on standard positions
+    # Positions: (4,4), (4,10), (4,16), (10,4), (10,10), (10,16), (16,4), (16,10), (16,16)
+    # when counting lines from 1 (or indices 3,3 to 15,15 when counting from 0)
+    enabled_probability: 0.7  # 70% of images will have star points
+    diameter_mean: 0.17  # Mean diameter (~4mm in real life, 4/23 ≈ 0.174)
+    diameter_std: 0.03   # Standard deviation for variation
+    diameter_range: [0.13, 0.22]  # Clipping range (3mm to 5mm equivalent)
+    color: [0.08, 0.08, 0.08]  # Same as lines
 
   stones:
+    # Stone sizing based on standard Go dimensions
+    # Standard: White stones 22.1mm diameter, black slightly larger (22.5mm)
+    # Intersection spacing: 23mm (horizontal), so diameter ≈ 0.96 of spacing
+    # Stone thickness: 6-10mm (varies), so thickness ≈ 0.26-0.43 of spacing
     black_color_range:
-      r: [0.05, 0.2]
-      g: [0.05, 0.2]
-      b: [0.05, 0.2]
+      r: [0.03, 0.12]  # Much darker blacks to ensure visibility
+      g: [0.03, 0.12]
+      b: [0.03, 0.12]
     white_color_range:
-      r: [0.8, 1.0]
-      g: [0.8, 1.0]
-      b: [0.8, 1.0]
-    shape_types: ['convex', 'semi_convex']
-    radius_range: [0.4, 0.9]
-    thickness_range: [0.2, 0.6]
-    radius_noise_std: 0.05
-    thickness_noise_std: 0.03
-    position_noise_std: 0.3
+      r: [0.85, 0.98]  # Bright whites (not pure white to avoid washout)
+      g: [0.85, 0.98]
+      b: [0.85, 0.98]
+    
+    # Stone shape types
+    shape_types: ['double_convex', 'semi_convex']
+    shape_probability: [0.5, 0.5]  # Equal probability for both types
+    
+    # Stone radius as fraction of intersection spacing
+    # White stones: 22.1mm / 23mm ≈ 0.96, Black stones: ~22.5mm / 23mm ≈ 0.98
+    white_radius_range: [0.44, 0.49]  # Diameter 0.88-0.98
+    black_radius_range: [0.45, 0.50]  # Diameter 0.90-1.0 (slightly larger)
+    radius_noise_std: 0.01  # Small variation per stone
+    
+    # Stone thickness (6-10mm, spacing is 23mm, so 0.26-0.43)
+    # For variety, we allow slightly outside this range
+    thickness_mean: 0.35  # Mean thickness (~8mm)
+    thickness_std: 0.05   # Standard deviation
+    thickness_range: [0.24, 0.46]  # Clipping range (~5.5mm to 10.5mm)
+    
+    # Shape-specific parameters for proper convexity
+    # Semi-convex: flat bottom, curved top (vertical scale factor for top half)
+    semi_convex_top_scale: [0.3, 0.5]  # How "bulgy" the top is
+    # Double-convex: lens-shaped (both sides curved, vertical scale for whole stone)
+    double_convex_scale: [0.4, 0.6]  # How "thick" relative to diameter
+    
+    # Position noise - how much stones deviate from intersection centers
+    # Clipped to prevent overlap with neighboring intersections
+    position_noise_std: 0.07  # Reduced std deviation
+    position_noise_max_clip: 0.15  # Max deviation (< 0.5 of intersection spacing)
 
   lighting:
-    num_lights_range: [1, 3]
-    light_power_range: [500, 2000]
+    # Lighting setup to ensure colors remain visible
+    # CRITICAL: Different light types use vastly different power scales in Blender!
+    # - SUN lights: watts/m² (typical range 0.5-5)
+    # - AREA lights: watts (typical range 50-500)
+    num_lights_range: [1, 2]  # 1-2 lights for natural appearance
+    
+    # Separate power ranges for different light types (DO NOT USE SAME VALUES!)
+    sun_power_range: [0.8, 2.5]  # SUN power in watts/m² (like sunlight intensity)
+    area_power_range: [15, 40]  # POINT light power in watts (omnidirectional with smooth falloff)
+    
     light_position_range:
       x: [-5, 5]
       y: [-5, 5]
-      z: [2, 8]
+      z: [4, 8]  # Moderate height for soft shadows
+    
+    # World lighting to provide ambient illumination
+    # Keep this very low to maintain color contrast and prevent washout
+    world_strength_range: [0.05, 0.15]  # Very low ambient to preserve dark colors
 
   camera:
-    height_range: [3, 10]
-    angle_range: [0, 45]
-    rotation_range: [0, 360]
-    focal_length_range: [35, 85]
+    # Camera positioning for realistic viewing angles
+    # Goal: mostly look down at board with some variance
+    # Angles measured from horizontal plane (90° = straight down, 0° = horizontal)
+    height_range: [5, 10]  # Height above board (Blender units)
+    angle_range: [40, 90]  # Viewing angle from horizontal (mostly top-down)
+                           # 50° = moderate angle, 75° = nearly overhead
+                           # Never use angles < 45° as board becomes unrecognizable
+    rotation_range: [0, 360]  # Rotation around board (full circle)
+    focal_length_range: [35, 60]  # Standard to slightly wide lens
+    # Distance is calculated automatically based on board size and viewing angle
+    # to ensure the entire board fits in the camera frustum
+    auto_distance_calculation: true
+    # Add margin to camera frustum to avoid edge clipping
+    frustum_margin: 1.4  # Increased margin for safety (40% extra space)
 
   occlusion:
-    enable: true
-    probability: 0.3
-    max_occluded_fraction: 0.2
+    enable: false  # Disable occlusion for cleaner views during development
+    probability: 0.0
+    max_occluded_fraction: 0.0
 
 image_renderer:
   blender:

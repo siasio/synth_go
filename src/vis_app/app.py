@@ -113,11 +113,18 @@ def main():
             st.error("No datapoints found in selected run.")
             st.stop()
 
-        selected_datapoint = st.selectbox(
-            "Choose a datapoint:",
-            options=datapoint_ids,
-            index=0
-        )
+        # selected_datapoint = st.selectbox(
+        #     "Choose a datapoint:",
+        #     options=datapoint_ids,
+        #     index=0
+        # )
+        # For copilot: Replace the selectbox for selecting a datapoint with a "Next" button that cycles through the datapoints.
+        selected_datapoint = st.session_state.get("selected_datapoint", datapoint_ids[0])
+        if st.button("Next Datapoint"):
+            current_index = datapoint_ids.index(selected_datapoint)
+            next_index = (current_index + 1) % len(datapoint_ids)
+            selected_datapoint = datapoint_ids[next_index]
+            st.session_state["selected_datapoint"] = selected_datapoint
 
         # Display run info
         st.markdown("---")

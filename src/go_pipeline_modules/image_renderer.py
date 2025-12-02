@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import shutil
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 import json
 import numpy as np
 from PIL import Image
@@ -14,6 +14,8 @@ from PIL import Image
 from abstract_pipeline_module import AbstractPipelineModule
 from go_pipeline_data import RenderingInput, RenderedImage
 from config import load_config
+from board_geometry import create_board_geometry_from_config
+from blender_script_generator import generate_blender_script
 
 
 class ImageRenderer(AbstractPipelineModule[RenderingInput, RenderedImage]):
@@ -44,8 +46,31 @@ class ImageRenderer(AbstractPipelineModule[RenderingInput, RenderedImage]):
         self.blender_config = self.config.get('blender', {})
         self.output_config = self.config.get('output', {})
 
+        # Initialize board geometry for rendering calculations
+        position_processor_config = load_config().position_processor
+        self.board_geometry = create_board_geometry_from_config(
+            position_processor_config.get('board', {})
+        )
+
         # Try to find Blender executable
         self.blender_path = self._find_blender_executable()
+        
+        # Storage for current filename
+        self._current_filename = None
+
+    def run(self, input_data: RenderingInput, filename: str) -> RenderedImage:
+        """Execute the complete pipeline for given input data.
+
+        Args:
+            input_data: Input data of RenderingInput type
+            filename: Name for the output visualization file
+
+        Returns:
+            Processed RenderedImage output
+        """
+        # Store filename for use in process_data
+        self._current_filename = filename
+        return super().run(input_data, filename)
 
     def _find_blender_executable(self) -> str:
         """Find Blender executable path.
@@ -114,6 +139,10 @@ class ImageRenderer(AbstractPipelineModule[RenderingInput, RenderedImage]):
         Returns:
             Dictionary with rendered image information
         """
+        # Store the current filename for use in _copy_results_to_output
+        # This is set by the run() method before calling process_data
+        current_filename = getattr(self, '_current_filename', 'default_image_renderer.png')
+        
         # Create temporary directory for Blender files
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -130,8 +159,32 @@ class ImageRenderer(AbstractPipelineModule[RenderingInput, RenderedImage]):
                 # Use Blender executable
                 output_info = self._render_with_blender_executable(script_path, temp_path)
 
-            # Copy results to output directory
-            final_paths = self._copy_results_to_output(output_info, temp_path)
+            # Copy results to output directory with unique filenames
+            final_paths = self._copy_results_to_output(output_info, temp_path, current_filename)
+            datapoint_id = final_paths["datapoint_id"]
+
+            # Get metadata from memory (no longer saved as file)
+            metadata = final_paths["metadata_dict"]
+
+            # Create annotated visualization with corner markers
+            annotated_path = self._create_annotated_visualization(
+                final_paths["image_path"],
+                metadata,
+                f"{datapoint_id}_annotated.png"
+            )
+            final_paths["annotated_image_path"] = annotated_path
+
+            # Save ground truth data (position array and corners)
+            numpy_path, ground_truth_dict = self._save_ground_truth_data(
+                parsed_data,
+                metadata,
+                datapoint_id
+            )
+            final_paths["ground_truth_numpy_path"] = numpy_path
+            final_paths["ground_truth_dict"] = ground_truth_dict
+
+            # Store rendering input for later use
+            final_paths["rendering_input"] = parsed_data
 
             return final_paths
 
@@ -139,254 +192,21 @@ class ImageRenderer(AbstractPipelineModule[RenderingInput, RenderedImage]):
                                script_path: Path, temp_path: Path) -> None:
         """Generate Python script for Blender rendering.
 
+        Uses the blender_script_generator module to create a proper rendering script
+        with correct board geometry, line endpoints, stone sizing, and camera distance.
+
         Args:
             rendering_input: Input data for rendering
             script_path: Path to save the script
             temp_path: Temporary directory path
         """
-        position = rendering_input.processed_position
-        params = rendering_input.rendering_params
-
-        script_content = f'''
-import bpy
-import bmesh
-import mathutils
-import math
-import json
-from pathlib import Path
-
-# Clear existing mesh objects
-bpy.ops.object.select_all(action='SELECT')
-bpy.ops.object.delete(use_global=False)
-
-# Set render engine and GPU preferences
-scene = bpy.context.scene
-scene.render.engine = 'CYCLES'
-
-# Enable GPU rendering if available
-if {self.blender_config.get('use_gpu', True)}:
-    try:
-        bpy.context.preferences.addons['cycles'].preferences.compute_device_type = 'CUDA'
-        bpy.context.preferences.addons['cycles'].preferences.get_devices()
-        for device in bpy.context.preferences.addons['cycles'].preferences.devices:
-            device.use = True
-        scene.cycles.device = 'GPU'
-    except:
-        print("GPU not available, using CPU")
-        scene.cycles.device = 'CPU'
-
-# Set sampling
-scene.cycles.samples = {self.blender_config.get('samples', 128)}
-
-# Set resolution
-scene.render.resolution_x = {rendering_input.output_image_size[0]}
-scene.render.resolution_y = {rendering_input.output_image_size[1]}
-scene.render.resolution_percentage = 100
-
-# Set file format
-scene.render.image_settings.file_format = '{self.blender_config.get('file_format', 'PNG')}'
-scene.render.filepath = str(Path("{temp_path}") / "rendered_image.png")
-
-# Create board
-board_thickness = {params.board_thickness}
-board_size = 18  # 19x19 board spans from -9 to +9
-
-bpy.ops.mesh.primitive_cube_add(size=2, location=(0, 0, -board_thickness/2))
-board = bpy.context.active_object
-board.scale = (board_size/2, board_size/2, board_thickness/2)
-board.name = "GoBoard"
-
-# Create board material
-board_material = bpy.data.materials.new(name="BoardMaterial")
-board_material.use_nodes = True
-bsdf = board_material.node_tree.nodes["Principled BSDF"]
-bsdf.inputs[0].default_value = {list(params.board_color) + [1.0]}  # Base Color
-bsdf.inputs[2].default_value = {params.board_texture.get('metallic', 0.1)}  # Metallic
-bsdf.inputs[7].default_value = {params.board_texture.get('roughness', 0.5)}  # Roughness
-board.data.materials.append(board_material)
-
-# Draw grid lines
-line_thickness = {params.line_thickness}
-line_color = {list(params.line_color) + [1.0]}
-
-line_material = bpy.data.materials.new(name="LineMaterial")
-line_material.use_nodes = True
-line_bsdf = line_material.node_tree.nodes["Principled BSDF"]
-line_bsdf.inputs[0].default_value = line_color
-
-# Create line geometry (simplified as thin rectangles)
-for i in range(19):
-    coord = -9 + i
-    # Vertical line
-    bpy.ops.mesh.primitive_cube_add(size=1, location=(coord, 0, line_thickness/2))
-    v_line = bpy.context.active_object
-    v_line.scale = (line_thickness, board_size/2, line_thickness/2)
-    v_line.data.materials.append(line_material)
-
-    # Horizontal line
-    bpy.ops.mesh.primitive_cube_add(size=1, location=(0, coord, line_thickness/2))
-    h_line = bpy.context.active_object
-    h_line.scale = (board_size/2, line_thickness, line_thickness/2)
-    h_line.data.materials.append(line_material)
-
-# Create stone materials
-black_material = bpy.data.materials.new(name="BlackStoneMaterial")
-black_material.use_nodes = True
-black_bsdf = black_material.node_tree.nodes["Principled BSDF"]
-black_bsdf.inputs[0].default_value = {list(params.black_stone_color) + [1.0]}
-black_bsdf.inputs[7].default_value = 0.3  # Roughness
-
-white_material = bpy.data.materials.new(name="WhiteStoneMaterial")
-white_material.use_nodes = True
-white_bsdf = white_material.node_tree.nodes["Principled BSDF"]
-white_bsdf.inputs[0].default_value = {list(params.white_stone_color) + [1.0]}
-white_bsdf.inputs[7].default_value = 0.3  # Roughness
-
-# Add stones
-stone_coords = {position.stone_coords}
-stone_colors = {position.stone_colors}
-grid_size = {position.grid_size}
-intersection_spacing = 1.0  # Blender units per intersection
-
-for (x, y), color in zip(stone_coords, stone_colors):
-    # Convert grid coordinates to Blender world coordinates
-    world_x = (x / grid_size * 2 - 1) * board_size / 2
-    world_y = (y / grid_size * 2 - 1) * board_size / 2
-    world_z = 0.1  # Slightly above board
-
-    # Add random variations
-    import random
-    radius_base = random.uniform({params.stone_radius_range[0]}, {params.stone_radius_range[1]})
-    radius_noise = random.gauss(0, {params.stone_radius_noise})
-    radius = max(0.2, radius_base + radius_noise)
-
-    thickness_base = random.uniform({params.stone_thickness_range[0]}, {params.stone_thickness_range[1]})
-    thickness_noise = random.gauss(0, {params.stone_thickness_noise})
-    thickness = max(0.1, thickness_base + thickness_noise)
-
-    pos_noise_x = random.gauss(0, {params.stone_position_noise})
-    pos_noise_y = random.gauss(0, {params.stone_position_noise})
-
-    final_x = world_x + pos_noise_x * 0.1
-    final_y = world_y + pos_noise_y * 0.1
-
-    # Create stone shape
-    if "{params.stone_shape}" == "convex":
-        bpy.ops.mesh.primitive_uv_sphere_add(radius=radius, location=(final_x, final_y, world_z))
-        stone = bpy.context.active_object
-        stone.scale = (1, 1, thickness)
-    else:  # semi_convex
-        bpy.ops.mesh.primitive_uv_sphere_add(radius=radius, location=(final_x, final_y, world_z))
-        stone = bpy.context.active_object
-        stone.scale = (1, 1, thickness * 0.7)
-
-    # Apply material
-    if color == 'B':
-        stone.data.materials.append(black_material)
-    else:
-        stone.data.materials.append(white_material)
-
-# Set up lighting
-world = bpy.context.scene.world
-world.use_nodes = True
-world_nodes = world.node_tree.nodes
-world_nodes.clear()
-
-bg_node = world_nodes.new(type='ShaderNodeBackground')
-output_node = world_nodes.new(type='ShaderNodeOutputWorld')
-world.node_tree.links.new(bg_node.outputs['Background'], output_node.inputs['Surface'])
-
-world_color = {list(params.lighting.get('world_color', [0.1, 0.1, 0.15]))}
-world_strength = {params.lighting.get('world_strength', 0.3)}
-bg_node.inputs['Color'].default_value = world_color + [1.0]
-bg_node.inputs['Strength'].default_value = world_strength
-
-# Add lights
-lights_data = {params.lighting.get('lights', [])}
-for i, light_data in enumerate(lights_data):
-    light_type = light_data.get('type', 'sun').upper()
-    location = light_data.get('position', (0, 0, 5))
-    power = light_data.get('power', 1000)
-    rotation = light_data.get('rotation', (0, 0, 0))
-
-    bpy.ops.object.light_add(type=light_type, location=location)
-    light = bpy.context.active_object
-    light.data.energy = power
-    light.rotation_euler = [math.radians(r) for r in rotation]
-
-    if light_type == 'AREA':
-        light.data.size = light_data.get('size', 2.0)
-
-# Set up camera
-camera_params = {params.camera_params}
-location = camera_params.get('location', (5, 5, 5))
-rotation = camera_params.get('rotation', (0, 0, 0))
-focal_length = camera_params.get('focal_length', 50)
-
-bpy.ops.object.camera_add(location=location)
-camera = bpy.context.active_object
-camera.rotation_euler = rotation
-camera.data.lens = focal_length
-camera.data.sensor_width = camera_params.get('sensor_width', 36)
-camera.data.clip_start = camera_params.get('clip_start', 0.1)
-camera.data.clip_end = camera_params.get('clip_end', 100)
-
-# Point camera at board center
-constraint = camera.constraints.new(type='TRACK_TO')
-constraint.target = board
-constraint.track_axis = 'TRACK_NEGATIVE_Z'
-constraint.up_axis = 'UP_Y'
-
-scene.camera = camera
-
-# Handle occlusion if enabled
-occlusion_params = {params.occlusion_params}
-if occlusion_params.get('enable', False):
-    occlusion_type = occlusion_params.get('type', 'partial_shadow')
-    intensity = occlusion_params.get('intensity', 0.2)
-
-    if occlusion_type == 'object_overlay':
-        # Add a semi-transparent plane for occlusion
-        position = occlusion_params.get('position', (0, 0))
-        size = occlusion_params.get('size', 0.3)
-
-        bpy.ops.mesh.primitive_plane_add(
-            size=size * board_size,
-            location=(position[0] * board_size/2, position[1] * board_size/2, 2)
+        script_content = generate_blender_script(
+            rendering_input=rendering_input,
+            board_geometry=self.board_geometry,
+            blender_config=self.blender_config,
+            output_config=self.output_config,
+            temp_path=temp_path
         )
-        occluder = bpy.context.active_object
-
-        # Make it semi-transparent
-        occ_material = bpy.data.materials.new(name="OccluderMaterial")
-        occ_material.use_nodes = True
-        occ_bsdf = occ_material.node_tree.nodes["Principled BSDF"]
-        occ_bsdf.inputs[21].default_value = intensity  # Alpha
-        occ_material.blend_method = 'BLEND'
-        occluder.data.materials.append(occ_material)
-
-# Render the image
-bpy.ops.render.render(write_still=True)
-
-# Save scene if requested
-save_blend = {self.output_config.get('save_blend_files', False)}
-if save_blend:
-    bpy.ops.wm.save_as_mainfile(filepath=str(Path("{temp_path}") / "scene.blend"))
-
-# Save metadata
-metadata = {{
-    "rendering_successful": True,
-    "num_stones": len(stone_coords),
-    "board_size": board_size,
-    "resolution": [scene.render.resolution_x, scene.render.resolution_y],
-    "samples": scene.cycles.samples,
-    "render_time": "unknown"  # Would need timer for actual time
-}}
-
-with open(Path("{temp_path}") / "metadata.json", "w") as f:
-    json.dump(metadata, f, indent=2)
-
-print("Rendering completed successfully!")
-'''
 
         # Write script to file
         with open(script_path, 'w') as f:
@@ -404,12 +224,30 @@ print("Rendering completed successfully!")
         """
         try:
             import bpy
-            # Execute the generated script content directly
+            # Read and execute the generated script in proper Blender context
             script_path = temp_path / "render_script.py"
+            
+            # Execute the script with proper namespace
+            script_namespace = {
+                'bpy': bpy,
+                '__name__': '__main__',
+                '__file__': str(script_path),
+                'Path': Path,  # Make Path available in script
+            }
+            
             with open(script_path, 'r') as f:
                 script_content = f.read()
 
-            exec(script_content)
+            # Execute script in proper context with error handling
+            try:
+                exec(script_content, script_namespace)
+            except Exception as e:
+                # Print script for debugging if execution fails
+                print(f"ERROR executing Blender script: {e}")
+                print("Script content (first 100 lines):")
+                for i, line in enumerate(script_content.split('\n')[:100]):
+                    print(f"{i+1:3d}: {line}")
+                raise
 
             return {
                 "image_path": temp_path / "rendered_image.png",
@@ -463,39 +301,205 @@ print("Rendering completed successfully!")
         except Exception as e:
             raise RuntimeError(f"Failed to execute Blender: {e}")
 
-    def _copy_results_to_output(self, output_info: Dict[str, Any], temp_path: Path) -> Dict[str, Any]:
+    def _copy_results_to_output(
+        self,
+        output_info: Dict[str, Any],
+        temp_path: Path,
+        base_filename: str
+    ) -> Dict[str, Any]:
         """Copy rendered results to final output directory.
 
         Args:
             output_info: Information about rendered files
             temp_path: Temporary directory path
+            base_filename: Base filename (includes datapoint_id)
 
         Returns:
-            Dictionary with final file paths
+            Dictionary with final file paths and metadata
         """
         final_paths = {}
 
-        # Copy main image
-        if output_info["image_path"] and Path(output_info["image_path"]).exists():
-            final_image_path = self.output_dir / "rendered_image.png"
-            shutil.copy2(output_info["image_path"], final_image_path)
+        # Extract datapoint_id from filename (format: datapoint_id_image_renderer.png)
+        datapoint_id = base_filename.replace("_image_renderer.png", "")
+
+        # Copy main image (only _image_renderer.png, no _rendered.png)
+        image_path = Path(output_info["image_path"])
+        if image_path.exists():
+            final_image_path = self.output_dir / f"{datapoint_id}_image_renderer.png"
+            shutil.copy2(image_path, final_image_path)
             final_paths["image_path"] = final_image_path
         else:
-            raise RuntimeError("Rendered image not found")
+            raise RuntimeError(f"Rendered image not found at {image_path}")
 
-        # Copy metadata
-        if output_info["metadata_path"] and Path(output_info["metadata_path"]).exists():
-            final_metadata_path = self.output_dir / "metadata.json"
-            shutil.copy2(output_info["metadata_path"], final_metadata_path)
-            final_paths["metadata_path"] = final_metadata_path
+        # Load metadata into memory instead of saving file
+        metadata_path = Path(output_info["metadata_path"])
+        if metadata_path.exists():
+            with open(metadata_path, 'r') as f:
+                metadata_dict = json.load(f)
+            final_paths["metadata_dict"] = metadata_dict
+        else:
+            raise RuntimeError(f"Metadata file not found at {metadata_path}")
 
         # Copy blend file if requested
         if output_info.get("blend_path") and Path(output_info["blend_path"]).exists():
-            final_blend_path = self.output_dir / "scene.blend"
+            final_blend_path = self.output_dir / f"{datapoint_id}_scene.blend"
             shutil.copy2(output_info["blend_path"], final_blend_path)
             final_paths["blend_path"] = final_blend_path
 
+        final_paths["datapoint_id"] = datapoint_id
         return final_paths
+
+    def _create_annotated_visualization(
+        self,
+        image_path: Path,
+        metadata: Dict[str, Any],
+        output_filename: str
+    ) -> Path:
+        """Create annotated image with board corners marked.
+
+        Args:
+            image_path: Path to the rendered image
+            metadata: Metadata containing board corner coordinates
+            output_filename: Name for the output file
+
+        Returns:
+            Path to the annotated image
+        """
+        from PIL import ImageDraw, ImageFont
+
+        # Load the rendered image
+        img = Image.open(image_path)
+        draw = ImageDraw.Draw(img)
+
+        # Get corner coordinates from metadata
+        corners = metadata.get('board_corners_pixel', {})
+
+        # Grid corners (green with labels)
+        grid_corners = {
+            'grid_top_left': 'Top-Left',
+            'grid_top_right': 'Top-Right',
+            'grid_bottom_left': 'Bottom-Left',
+            'grid_bottom_right': 'Bottom-Right'
+        }
+        
+        # Wooden board corners (red, no labels)
+        wood_corners = [
+            'wood_top_left',
+            'wood_top_right',
+            'wood_bottom_left',
+            'wood_bottom_right'
+        ]
+
+        # Marker size (half of original)
+        marker_radius = 4
+
+        # Try to use a smaller font (half of original size)
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 10)
+        except:
+            try:
+                font = ImageFont.truetype("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", 10)
+            except:
+                font = ImageFont.load_default()
+
+        # Draw wooden board corners first (red, smaller, no labels)
+        for corner_name in wood_corners:
+            if corner_name in corners:
+                x, y = corners[corner_name]
+                draw.ellipse(
+                    [x - marker_radius, y - marker_radius,
+                     x + marker_radius, y + marker_radius],
+                    fill='red',
+                    outline='white',
+                    width=1
+                )
+
+        # Draw grid corners with labels (green)
+        for corner_name, label in grid_corners.items():
+            if corner_name in corners:
+                x, y = corners[corner_name]
+
+                # Draw circle marker
+                draw.ellipse(
+                    [x - marker_radius, y - marker_radius,
+                     x + marker_radius, y + marker_radius],
+                    fill='green',
+                    outline='white',
+                    width=1
+                )
+
+                # Position text based on corner location
+                text_offset_x, text_offset_y = 0, 0
+                if 'left' in corner_name:
+                    text_offset_x = marker_radius + 3
+                else:  # right
+                    text_offset_x = -(marker_radius + 3)
+                    # Measure text width to align right
+                    try:
+                        bbox = draw.textbbox((0, 0), label, font=font)
+                        text_width = bbox[2] - bbox[0]
+                        text_offset_x -= text_width
+                    except:
+                        text_offset_x -= len(label) * 5  # Rough estimate
+
+                if 'top' in corner_name:
+                    text_offset_y = -(marker_radius + 12)
+                else:  # bottom
+                    text_offset_y = marker_radius + 3
+
+                # Draw text with black outline for visibility
+                text_x = x + text_offset_x
+                text_y = y + text_offset_y
+
+                # Draw outline
+                for dx in [-1, 0, 1]:
+                    for dy in [-1, 0, 1]:
+                        if dx != 0 or dy != 0:
+                            draw.text((text_x + dx, text_y + dy), label, fill='black', font=font)
+
+                # Draw main text
+                draw.text((text_x, text_y), label, fill='green', font=font)
+
+        # Save annotated image
+        output_path = self.output_dir / output_filename
+        img.save(output_path)
+        return output_path
+
+    def _save_ground_truth_data(
+        self,
+        rendering_input: RenderingInput,
+        metadata: Dict[str, Any],
+        datapoint_id: str
+    ) -> Tuple[Path, Dict[str, Any]]:
+        """Save ground truth data including position array and corner coordinates.
+
+        Args:
+            rendering_input: Input data containing the position
+            metadata: Metadata with corner coordinates
+            datapoint_id: Unique identifier for this datapoint
+
+        Returns:
+            Tuple of (numpy_array_path, ground_truth_dict)
+        """
+        # Convert position to binary channel format
+        position_array = rendering_input.processed_position.original_position.to_binary_channels()
+
+        # Save numpy array with unique filename
+        numpy_path = self.output_dir / f"{datapoint_id}_ground_truth.npy"
+        np.save(numpy_path, position_array)
+
+        # Extract corner coordinates
+        corners = metadata.get('board_corners_pixel', {})
+
+        # Create ground truth dictionary for manifest
+        ground_truth_dict = {
+            'position_array_path': str(numpy_path),
+            'position_array_shape': list(position_array.shape),
+            'board_corners_pixel': corners,
+            'board_corners_world': metadata.get('board_corners_world', {})
+        }
+
+        return numpy_path, ground_truth_dict
 
     def visualize_output_data(self, processed_data: Dict[str, Any], filename: str) -> None:
         """Generate visualization showing the rendered result.
@@ -552,18 +556,48 @@ print("Rendering completed successfully!")
         Returns:
             RenderedImage with file paths and metadata
         """
-        # Load metadata if available
-        metadata = {}
-        if "metadata_path" in processed_data and processed_data["metadata_path"]:
+        from go_pipeline_data import GroundTruthData, BoardCorners
+
+        # Load metadata from memory (no longer from file)
+        metadata = processed_data.get("metadata_dict", {})
+
+        # Extract ground truth information
+        ground_truth_dict = processed_data.get("ground_truth_dict", {})
+        corners_pixel = ground_truth_dict.get("board_corners_pixel", {})
+
+        # Create BoardCorners object using grid_* keys
+        board_corners = BoardCorners(
+            top_left=tuple(corners_pixel.get("grid_top_left", [0.0, 0.0])),
+            top_right=tuple(corners_pixel.get("grid_top_right", [0.0, 0.0])),
+            bottom_left=tuple(corners_pixel.get("grid_bottom_left", [0.0, 0.0])),
+            bottom_right=tuple(corners_pixel.get("grid_bottom_right", [0.0, 0.0]))
+        )
+
+        # Load position array
+        position_array = None
+        if "ground_truth_numpy_path" in processed_data:
             try:
-                with open(processed_data["metadata_path"], 'r') as f:
-                    metadata = json.load(f)
+                position_array = np.load(processed_data["ground_truth_numpy_path"])
             except Exception as e:
-                metadata = {"error": f"Could not load metadata: {e}"}
+                print(f"Warning: Could not load ground truth array: {e}")
+                position_array = np.zeros((2, 19, 19), dtype=np.float32)
+
+        # Create GroundTruthData object
+        ground_truth = GroundTruthData(
+            position_array=position_array,
+            board_corners=board_corners,
+            position_array_path=processed_data.get("ground_truth_numpy_path")
+        )
+
+        # Get rendering params from stored input
+        rendering_params = None
+        if "rendering_input" in processed_data:
+            rendering_params = processed_data["rendering_input"].rendering_params
 
         return RenderedImage(
             image_path=processed_data.get("image_path"),
-            ground_truth_path=processed_data.get("metadata_path"),  # Using metadata as ground truth
-            rendering_params=None,  # Would need to pass through from input
-            metadata=metadata
+            ground_truth=ground_truth,
+            rendering_params=rendering_params,
+            metadata=metadata,
+            annotated_image_path=processed_data.get("annotated_image_path")
         )

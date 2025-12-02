@@ -40,6 +40,26 @@ class GoPosition:
 
         return board
 
+    def to_binary_channels(self) -> np.ndarray:
+        """Convert board string to binary channel format for neural networks.
+
+        Returns:
+            Binary array of shape (2, 19, 19) where:
+            - channel 0: black stones (1 where black, 0 elsewhere)
+            - channel 1: white stones (1 where white, 0 elsewhere)
+        """
+        lines = self.board_string.strip().split('\n')
+        board = np.zeros((2, 19, 19), dtype=np.float32)
+
+        for i, line in enumerate(lines[:19]):
+            for j, char in enumerate(line[:19]):
+                if char == 'X':
+                    board[0, i, j] = 1.0  # Black channel
+                elif char == 'O':
+                    board[1, i, j] = 1.0  # White channel
+
+        return board
+
 
 @dataclass
 class ProcessedPosition:
@@ -71,14 +91,19 @@ class RenderingParameters:
         board_texture: Texture parameters for the board
         line_thickness: Thickness of grid lines
         line_color: RGB color of grid lines
+        star_points_enabled: Whether to render star point markers
+        star_point_diameter: Diameter of star point markers
         black_stone_color: RGB color of black stones
         white_stone_color: RGB color of white stones
-        stone_shape: Shape parameters ('convex', 'semi_convex')
-        stone_radius_range: Min/max radius relative to intersection size
-        stone_thickness_range: Min/max thickness of stones
+        stone_shape: Shape parameters ('double_convex', 'semi_convex')
+        stone_shape_params: Shape-specific parameters (scales, etc.)
+        white_stone_radius_range: Min/max radius for white stones
+        black_stone_radius_range: Min/max radius for black stones
+        stone_thickness_mean: Mean thickness of stones
+        stone_thickness_std: Standard deviation for thickness
         stone_radius_noise: Gaussian noise std for stone radius
-        stone_thickness_noise: Gaussian noise std for stone thickness
         stone_position_noise: Gaussian noise std for stone position
+        stone_position_noise_max_clip: Maximum clipping distance for stone position noise
         lighting: Lighting configuration
         camera_params: Camera position and orientation
         occlusion_params: Occlusion effects configuration
@@ -88,14 +113,19 @@ class RenderingParameters:
     board_texture: Dict[str, Any]
     line_thickness: float
     line_color: Tuple[float, float, float]
+    star_points_enabled: bool
+    star_point_diameter: float
     black_stone_color: Tuple[float, float, float]
     white_stone_color: Tuple[float, float, float]
     stone_shape: str
-    stone_radius_range: Tuple[float, float]
-    stone_thickness_range: Tuple[float, float]
+    stone_shape_params: Dict[str, float]
+    white_stone_radius_range: Tuple[float, float]
+    black_stone_radius_range: Tuple[float, float]
+    stone_thickness_mean: float
+    stone_thickness_std: float
     stone_radius_noise: float
-    stone_thickness_noise: float
     stone_position_noise: float
+    stone_position_noise_max_clip: float
     lighting: Dict[str, Any]
     camera_params: Dict[str, Any]
     occlusion_params: Dict[str, Any]
@@ -116,16 +146,50 @@ class RenderingInput:
 
 
 @dataclass
+class BoardCorners:
+    """Pixel coordinates of board corners in the rendered image.
+
+    Attributes:
+        top_left: (x, y) pixel coordinates of top-left corner
+        top_right: (x, y) pixel coordinates of top-right corner
+        bottom_left: (x, y) pixel coordinates of bottom-left corner
+        bottom_right: (x, y) pixel coordinates of bottom-right corner
+    """
+    top_left: Tuple[float, float]
+    top_right: Tuple[float, float]
+    bottom_left: Tuple[float, float]
+    bottom_right: Tuple[float, float]
+
+
+@dataclass
+class GroundTruthData:
+    """Ground truth data for neural network training.
+
+    Attributes:
+        position_array: Binary numpy array of shape (2, 19, 19) where
+                       position_array[0] = black stones (1 where black, 0 elsewhere)
+                       position_array[1] = white stones (1 where white, 0 elsewhere)
+        board_corners: Pixel coordinates of board corners in rendered image
+        position_array_path: Path to saved numpy array file
+    """
+    position_array: np.ndarray
+    board_corners: BoardCorners
+    position_array_path: Optional[Path] = None
+
+
+@dataclass
 class RenderedImage:
     """Final rendered image with metadata.
 
     Attributes:
         image_path: Path to the saved rendered image
-        ground_truth_path: Path to the ground truth data
+        ground_truth: Ground truth data including position and corners
         rendering_params: Parameters used for rendering
         metadata: Additional metadata about the rendering process
+        annotated_image_path: Optional path to annotated visualization with corners marked
     """
     image_path: Path
-    ground_truth_path: Path
+    ground_truth: GroundTruthData
     rendering_params: RenderingParameters
     metadata: Dict[str, Any]
+    annotated_image_path: Optional[Path] = None
